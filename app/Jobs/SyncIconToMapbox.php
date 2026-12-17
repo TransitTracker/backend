@@ -16,6 +16,8 @@ class SyncIconToMapbox implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
+    public const int MAX_ICONS_PER_JOB = 25;
+
     /**
      * Create a new job instance.
      *
@@ -23,6 +25,45 @@ class SyncIconToMapbox implements ShouldQueue
      * @param  VehicleType|null  $vehicleType  Forces a single vehicle type. When null, every vehicle type of each agency is synced.
      */
     public function __construct(public Collection $agencies, public ?VehicleType $vehicleType = null) {}
+
+    /**
+     * Dispatch SyncIconToMapbox jobs in batches, respecting the maximum number of icons per job.
+     *
+     * @param  Collection<int, Agency>  $agencies
+     */
+    public static function dispatchInBatches(Collection $agencies, int $delaySeconds = 15): int
+    {
+        $batches = collect();
+        $currentBatch = collect();
+        $currentIconCount = 0;
+
+        foreach ($agencies as $agency) {
+            $agencyIconCount = count($agency->vehicle_types_enum);
+
+            if ($currentBatch->isNotEmpty() && ($currentIconCount + $agencyIconCount) > self::MAX_ICONS_PER_JOB) {
+                $batches->push($currentBatch);
+                $currentBatch = collect();
+                $currentIconCount = 0;
+            }
+
+            $currentBatch->push($agency);
+            $currentIconCount += $agencyIconCount;
+        }
+
+        if ($currentBatch->isNotEmpty()) {
+            $batches->push($currentBatch);
+        }
+
+        $batches->each(function (Collection $batch, int $index) use ($delaySeconds): void {
+            $pendingDispatch = self::dispatch($batch);
+
+            if ($index > 0 && $delaySeconds > 0) {
+                $pendingDispatch->delay(now()->addSeconds($index * $delaySeconds));
+            }
+        });
+
+        return $batches->count();
+    }
 
     /**
      * Execute the job.

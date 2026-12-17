@@ -75,7 +75,7 @@ class EditAgency extends EditRecord
                 Action::make('syncBusIconToMapbox')
                     ->label('Sync icons to Mapbox')
                     ->action(function () {
-                        SyncIconToMapbox::dispatch(collect([$this->record]))->onQueue('default');
+                        SyncIconToMapbox::dispatch(collect([$this->record]), $this->record->vehicle_types_enums)->onQueue('default');
 
                         $vehicleTypes = collect($this->record->vehicle_types_enum)
                             ->map(fn (VehicleType $vehicleType) => $vehicleType->description)

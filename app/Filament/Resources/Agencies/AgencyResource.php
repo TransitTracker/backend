@@ -15,10 +15,8 @@ use App\Filament\Resources\Agencies\Pages\ManageAgencyStopTimes;
 use App\Filament\Resources\Agencies\Pages\ManageAgencyTrips;
 use App\Filament\Resources\Agencies\RelationManagers\LinksRelationManager;
 use App\Filament\Resources\Agencies\RelationManagers\RegionsRelationManager;
-use App\Jobs\SyncIconToMapbox;
 use App\Models\Agency;
 use Carbon\Carbon;
-use Filament\Actions\BulkAction;
 use Filament\Actions\ReplicateAction;
 use Filament\Forms\Components\ColorPicker;
 use Filament\Forms\Components\KeyValue;
@@ -28,7 +26,6 @@ use Filament\Forms\Components\Textarea;
 use Filament\Forms\Components\TextInput;
 use Filament\Forms\Components\Toggle;
 use Filament\Infolists\Components\TextEntry;
-use Filament\Notifications\Notification;
 use Filament\Resources\Pages\Page;
 use Filament\Resources\Resource;
 use Filament\Schemas\Components\Group;
@@ -38,7 +35,6 @@ use Filament\Tables\Columns\IconColumn;
 use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Table;
-use Illuminate\Support\Collection;
 
 class AgencyResource extends Resource
 {
@@ -165,28 +161,6 @@ class AgencyResource extends Resource
                     ])
                     ->beforeReplicaSaved(function (Agency $replica, array $data): void {
                         $replica->fill($data);
-                    }),
-            ])
-            ->toolbarActions([
-                BulkAction::make('generateMapboxIcon')
-                    ->requiresConfirmation()
-                    ->form([
-                        Select::make('vehicleType')
-                            ->options(VehicleType::asSelectArray())
-                            ->required(),
-                    ])
-                    ->action(function (Collection $records, array $data) {
-                        if (count($records) > 25) {
-                            return Notification::make()
-                                ->title('Too many records')
-                                ->body('You can select a maximum of 12 agencies at a time.')
-                                ->danger()
-                                ->send();
-                        }
-
-                        SyncIconToMapbox::dispatch($records, VehicleType::fromValue((int) $data['vehicleType']));
-
-                        return Notification::make()->title('Synchronisation will start soon')->success()->send();
                     }),
             ])
             ->filters([

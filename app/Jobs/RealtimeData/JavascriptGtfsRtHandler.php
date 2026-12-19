@@ -12,10 +12,13 @@ use Illuminate\Bus\Queueable;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use JsonException;
 use MatanYadaev\EloquentSpatial\Objects\Point;
 
 class JavascriptGtfsRtHandler implements ShouldQueue
@@ -30,23 +33,77 @@ class JavascriptGtfsRtHandler implements ShouldQueue
     private array $activeArray = [];
 
     /**
+     * Get the middleware the job should pass through.
+     *
+     * @return array<int, object>
+     */
+    public function middleware(): array
+    {
+        return [
+            (new WithoutOverlapping("realtime-process:{$this->agency->slug}"))
+                ->dontRelease()
+                ->expireAfter(30),
+        ];
+    }
+
+    /**
      * Execute the job.
      */
     public function handle(): void
     {
-        $filePath = Storage::path("realtime/{$this->agency->slug}");
+        $storagePath = "realtime/{$this->agency->slug}";
         $printGtfsRt = config('transittracker.print_gtfs_rt_bin');
+
+        if (! Storage::exists($storagePath)) {
+            Log::warning("Missing GTFS-RT feed file for {$this->agency->slug}");
+
+            return;
+        }
+
+        $feedContents = Storage::get($storagePath);
+
+        if (blank($feedContents) || blank($printGtfsRt)) {
+            Log::warning("Empty GTFS-RT feed or missing decoder binary for {$this->agency->slug}");
+
+            return;
+        }
 
         // Convert protobuf to PHP object
         try {
-            $result = Process::run("cat '{$filePath}' | {$printGtfsRt} -s");
-            $collection = collect(json_decode($result->output()));
-            $count = $collection->count();
+            $result = Process::timeout(30)
+                ->input($feedContents)
+                ->run([$printGtfsRt, '-s']);
         } catch (Exception $e) {
             Log::error("Error while decoding GTFS-RT feed from {$this->agency->slug}: {$e->getMessage()}");
 
             return;
         }
+
+        if (! $result->successful()) {
+            Log::error("Failed to decode GTFS-RT feed from {$this->agency->slug}", [
+                'exit_code' => $result->exitCode(),
+                'error' => Str::limit($result->errorOutput(), 500),
+            ]);
+
+            return;
+        }
+
+        try {
+            $decoded = json_decode($result->output(), false, 512, JSON_THROW_ON_ERROR);
+        } catch (JsonException $e) {
+            Log::warning("Invalid JSON from GTFS-RT decoder for {$this->agency->slug}: {$e->getMessage()}");
+
+            return;
+        }
+
+        if (! is_array($decoded)) {
+            Log::warning("Unexpected GTFS-RT decoder output type for {$this->agency->slug}");
+
+            return;
+        }
+
+        $collection = collect($decoded);
+        $count = $collection->count();
 
         $carriagesToUpsert = [];
         $vehicleCarriageMap = [];
@@ -58,10 +115,14 @@ class JavascriptGtfsRtHandler implements ShouldQueue
             /*
              * Check if entity has vehiclePosition or if is not valid
              */
-            if (! isset($entity->vehicle->trip, $entity->vehicle->position, $entity->vehicle->vehicle->id)) {
+            if (
+                ! isset($entity->vehicle->trip, $entity->vehicle->position, $entity->vehicle->vehicle->id)
+                || ! filled($entity->vehicle->vehicle->id)
+            ) {
                 return;
             }
             $vehicle = $entity->vehicle;
+            $lastSeenAt = $this->processField($vehicle->timestamp ?? null, 'timestamp');
 
             /*
              * Prepare a new array to update the vehicle model
@@ -75,13 +136,13 @@ class JavascriptGtfsRtHandler implements ShouldQueue
                 'position' => $this->processField(['lat' => $vehicle->position->latitude ?? null, 'lon' => $vehicle->position->longitude ?? null], 'position'),
                 'current_stop_sequence' => $this->processField($vehicle->current_stop_sequence ?? null),
                 'current_status' => $this->processField($vehicle->current_status ?? null),
-                'timestamp' => $this->processField($vehicle->timestamp->low ?? $this->time),
+                'timestamp' => $lastSeenAt->getTimestamp(),
                 'gtfs_stop_id' => $this->processField($vehicle->stop_id ?? null),
-                'last_seen_at' => $this->processField($vehicle->timestamp->low ?? $this->time, 'timestamp'),
+                'last_seen_at' => $lastSeenAt,
             ];
 
             // Skip if outdated
-            if ($newVehicle['last_seen_at']?->diffInMinutes() > 3) {
+            if ($newVehicle['last_seen_at']->diffInMinutes() > 3) {
                 return;
             }
 
@@ -178,8 +239,16 @@ class JavascriptGtfsRtHandler implements ShouldQueue
         ]);
     }
 
-    private function processField(mixed $value, ?string $transformer = null)
+    private function processField(mixed $value, ?string $transformer = null): mixed
     {
+        if ($transformer === 'timestamp') {
+            // Sometimes timestamp can have high and low value, or just be direct
+            $candidate = is_object($value) ? ($value->low ?? null) : $value;
+            $timestamp = (is_numeric($candidate) && (int) $candidate > 0) ? (int) $candidate : $this->time;
+
+            return Carbon::createFromTimestamp($timestamp, 'America/Toronto');
+        }
+
         if (! filled($value)) {
             return null;
         }
@@ -188,14 +257,15 @@ class JavascriptGtfsRtHandler implements ShouldQueue
             return null;
         }
 
-        if ($transformer === 'position' && filled($value['lat']) && filled($value['lon'])) {
-            return new Point(round($value['lat'], 5), round($value['lon'], 5));
-        }
+        if ($transformer === 'position') {
+            $lat = $value['lat'] ?? null;
+            $lon = $value['lon'] ?? null;
 
-        if ($transformer === 'timestamp') {
-            $timestamp = ($value > 0) ? $value : $this->time;
+            if (is_numeric($lat) && is_numeric($lon) && $lat >= -90 && $lat <= 90 && $lon >= -180 && $lon <= 180) {
+                return new Point(round((float) $lat, 5), round((float) $lon, 5));
+            }
 
-            return Carbon::createFromTimestamp($timestamp, 'America/Toronto');
+            return null;
         }
 
         return $value;

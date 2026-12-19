@@ -10,12 +10,16 @@ use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\RequestException;
+use Illuminate\Http\Client\Response;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
+use Illuminate\Support\Str;
+use Throwable;
 
 class DispatchAgency implements ShouldQueue
 {
@@ -29,6 +33,25 @@ class DispatchAgency implements ShouldQueue
     public function __construct(public Agency $agency, public bool $forceRefresh = false)
     {
         $this->dispatchedAt = now();
+    }
+
+    /**
+     * Get the middleware the job should pass through.
+     *
+     * @return array<int, object>
+     */
+    public function middleware(): array
+    {
+        if ($this->forceRefresh) {
+            return [];
+        }
+
+        // If no refresh, don't allow download overlaps for a specified agency, for 30 seconds
+        return [
+            (new WithoutOverlapping("realtime-download:{$this->agency->slug}"))
+                ->dontRelease()
+                ->expireAfter(30),
+        ];
     }
 
     /**
@@ -58,34 +81,70 @@ class DispatchAgency implements ShouldQueue
             $this->agency->headers = [];
         }
 
-        $response = Http::withHeaders($this->agency->headers ?? [])
-            ->timeout(15)
-            ->retry(3, 1000 * 5, function (\Exception $exception, PendingRequest $pendingRequest) {
-                if ($exception instanceof ConnectionException) {
-                    return true;
-                }
+        try {
+            $response = Http::withHeaders($this->agency->headers ?? [])
+                ->connectTimeout(5)
+                ->timeout(12)
+                ->retry(
+                    3,
+                    fn (int $attempt): int => $attempt * 1000,
+                    function (Throwable $exception, PendingRequest $pendingRequest): bool {
+                        // Only retry if ConnectionException, if 400 (bad request), 408 (server timeout) or 500+ (server error)
+                        if ($exception instanceof ConnectionException) {
+                            return true;
+                        }
 
-                if ($exception instanceof RequestException) {
-                    $status = $exception->response->status();
+                        if ($exception instanceof RequestException) {
+                            $status = $exception->response->status();
 
-                    return $status === 400 || $status >= 500;
-                }
+                            return in_array($status, [400, 408], true) || $status >= 500;
+                        }
 
-                return false;
-            })
-            ->get($this->agency->realtime_url);
+                        return false;
+                    },
+                    throw: false,
+                )
+                ->get($this->agency->realtime_url);
+        } catch (ConnectionException $e) {
+            Log::warning('Realtime HTTP connection failed', [
+                'agency' => $this->agency->slug,
+                'error' => $e->getMessage(),
+            ]);
+
+            return;
+        } catch (RequestException $e) {
+            $this->logFailedResponse($e->response);
+
+            return;
+        }
 
         if ($response->failed()) {
-            Log::error('Error in DispatchAgency http request', [
+            $this->logFailedResponse($response);
+
+            return;
+        }
+
+        $body = $response->body();
+
+        if (blank($body)) {
+            Log::warning('Realtime HTTP response was empty', [
                 'agency' => $this->agency->slug,
-                'status' => $response->status(),
-                'body' => $response->body(),
             ]);
 
             return;
         }
 
-        Storage::put("realtime/{$this->agency->slug}", $response->body());
+        if (in_array($this->agency->realtime_type, ['gtfsrt', 'javascript-gtfsrt'], true) && $this->isHtmlResponse($response, $body)) {
+            Log::warning('Realtime HTTP response returned HTML instead of protobuf', [
+                'agency' => $this->agency->slug,
+                'content_type' => $response->header('Content-Type'),
+                'body' => Str::limit($body, 250),
+            ]);
+
+            return;
+        }
+
+        Storage::put("realtime/{$this->agency->slug}", $body);
 
         $handler = match ($this->agency->realtime_type) {
             'gtfsrt' => GtfsRtHandler::class,
@@ -96,5 +155,38 @@ class DispatchAgency implements ShouldQueue
         // Dispatch on realtime-process
         // Two separated queues to allow process to run as quick as possible after download
         $handler::dispatch($this->agency, $time)->onQueue('realtime-process');
+    }
+
+    private function logFailedResponse(Response $response): void
+    {
+        $status = $response->status();
+        $context = [
+            'agency' => $this->agency->slug,
+            'status' => $status,
+            'body' => Str::limit($response->body(), 500),
+        ];
+
+        if ($status === 429) {
+            $context['retry_after'] = $response->header('Retry-After');
+            Log::warning('Realtime HTTP rate limited', $context);
+
+            return;
+        }
+
+        Log::warning('Error in DispatchAgency http request', $context);
+    }
+
+    // Check if the response is HTML
+    private function isHtmlResponse(Response $response, string $body): bool
+    {
+        $contentType = strtolower($response->header('Content-Type') ?? '');
+
+        if (str_contains($contentType, 'text/html')) {
+            return true;
+        }
+
+        $prefix = ltrim(strtolower(substr($body, 0, 64)));
+
+        return str_starts_with($prefix, '<!doctype') || str_starts_with($prefix, '<html');
     }
 }

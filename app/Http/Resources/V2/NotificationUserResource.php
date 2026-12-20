@@ -18,7 +18,6 @@ class NotificationUserResource extends JsonResource
             'isActive' => $this->is_active,
             'isFrench' => $this->is_french,
             'uuid' => $this->uuid,
-            'electricStm' => $this->subscribed_electric_stm,
             'generalNews' => $this->subscribed_general_news,
             'newVehicle' => [
                 'agencies' => AgencySimpleResource::collection($this->agencies),

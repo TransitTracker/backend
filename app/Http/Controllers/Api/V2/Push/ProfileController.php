@@ -25,7 +25,7 @@ class ProfileController extends Controller
             ->withCount('vehicles')
             ->firstOrCreate(
                 ['endpoint' => $request->endpoint],
-                ['is_french' => $request->isFrench, 'is_active' => true, 'subscribed_electric_stm' => false, 'subscribed_general_news' => true],
+                ['is_french' => $request->isFrench, 'is_active' => true, 'subscribed_general_news' => true],
             );
 
         $user->updatePushSubscription($request->endpoint, $request->keys['p256dh'], $request->keys['auth']);
@@ -90,8 +90,6 @@ class ProfileController extends Controller
         $user->agencies()->sync($agencies);
 
         $user->subscribed_general_news = $request->generalNews;
-        // TODO: Remove electric STM agross the app
-        $user->subscribed_electric_stm = false;
         $user->is_french = $request->isFrench;
         $user->save();
         $user->refresh();

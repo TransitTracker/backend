@@ -2,7 +2,6 @@
 
 namespace App\Providers;
 
-use App\Events\ElectricStmVehicleUpdated;
 use App\Events\NotificationUserCreated;
 use App\Events\TagCreated;
 use App\Events\TagUpdated;
@@ -15,7 +14,6 @@ use App\Listeners\AddTagIconToMapbox;
 use App\Listeners\CreateVehicleForceLabel;
 use App\Listeners\DeactivateInactiveSubscription;
 use App\Listeners\DecodeVin;
-use App\Listeners\SendElectricStmNotification;
 use App\Listeners\SendNewVehicleNotification;
 use App\Listeners\SendNewVinSuggestionNotification;
 use App\Listeners\SendUpdatedVehicleNotification;
@@ -54,9 +52,6 @@ class EventServiceProvider extends ServiceProvider
         ],
         VehicleForceRefAdded::class => [
             DecodeVin::class,
-        ],
-        ElectricStmVehicleUpdated::class => [
-            SendElectricStmNotification::class,
         ],
         SuggestionCreated::class => [
             SendNewVinSuggestionNotification::class,

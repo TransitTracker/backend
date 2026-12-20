@@ -3,7 +3,6 @@
 namespace App\Models;
 
 use App\Enums\VehicleType;
-use App\Events\ElectricStmVehicleUpdated;
 use App\Events\VehicleCreated;
 use App\Events\VehicleCreating;
 use App\Events\VehicleForceRefAdded;
@@ -199,21 +198,6 @@ class Vehicle extends Model
         return false;
     }
 
-    public function isElectricStm(): bool
-    {
-        if ($this->agency_id !== 1) {
-            return false;
-        }
-
-        $vehicle = intval($this->vehicle_id);
-
-        if (($vehicle >= 40901) && ($vehicle <= 40930)) {
-            return true;
-        }
-
-        return false;
-    }
-
     public function isExoVin(): bool
     {
         if (! in_array($this->agency_id, Cache::get('exoAgenciesId', []))) {
@@ -254,8 +238,6 @@ class Vehicle extends Model
 
             VehicleUpdated::dispatchIf($vehicle->isFirstAppearanceToday(), $vehicle);
             VehicleForceRefAdded::dispatchIf($vehicle->wasChanged('force_vehicle_id'), $vehicle);
-
-            ElectricStmVehicleUpdated::dispatchIf(($vehicle->isFirstAppearanceToday() && $vehicle->isElectricStm()), $vehicle);
         });
     }
 

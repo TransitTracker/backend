@@ -26,7 +26,6 @@ class NotificationUser extends Model implements HasLocalePreference
         'is_active' => 'boolean',
         'is_french' => 'boolean',
         'subscribed_general_news' => 'boolean',
-        'subscribed_electric_stm' => 'boolean',
     ];
 
     protected $with = [

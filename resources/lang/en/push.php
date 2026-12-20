@@ -1,12 +1,6 @@
 <?php
 
 return [
-    'electric_stm' => [
-        'action_gtfstools' => '⏭️ Departures',
-        'action_track' => '📍 Track',
-        'body' => ':label made his first appearance today, on route :route',
-        'title' => '⚡ :label is on route :headsign!',
-    ],
     'new_vehicle' => [
         'action' => '📍 Track in the app',
         'body' => ':label has appeared for this first time, on route :route',

@@ -4,6 +4,7 @@ namespace App\Console\Commands\RealtimeData;
 
 use App\Jobs\RealtimeData\DispatchAgency;
 use App\Models\Agency;
+use Cron\CronExpression;
 use Illuminate\Console\Command;
 
 class Update extends Command
@@ -14,7 +15,8 @@ class Update extends Command
 
     public function handle()
     {
-        $forceRefresh = $this->option('force');
+        $forceRefresh = (bool) $this->option('force');
+        $now = now();
 
         // Start the query
         $agencies = Agency::query();
@@ -32,18 +34,25 @@ class Update extends Command
         $results = $agencies->get();
 
         // Throw error if no agency has been found
-        if (! $results->count()) {
+        if ($results->isEmpty()) {
             $this->error("Unknown agency {$agencySlug}");
 
             return Command::FAILURE;
         }
 
+        $dispatchedCount = 0;
+
         foreach ($results as $agency) {
+            if (! $forceRefresh && ! (new CronExpression($agency->cron_schedule))->isDue($now)) {
+                continue;
+            }
+
             DispatchAgency::dispatch($agency, $forceRefresh)->onQueue('realtime-download');
+            $dispatchedCount++;
         }
 
         $this->newLine();
-        $this->info("Refresh launched for {$agencies->count()} agencies!");
+        $this->info("Refresh launched for {$dispatchedCount} agencies!");
 
         return Command::SUCCESS;
     }

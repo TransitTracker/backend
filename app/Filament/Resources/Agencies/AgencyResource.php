@@ -89,9 +89,8 @@ class AgencyResource extends Resource
                     Section::make('Realtime data')->schema([
                         Select::make('realtime_type')->required()->options([
                             'gtfsrt' => 'GTFS-RT',
-                            'gtfsrt-debug' => 'GTFS-RT Debug',
+                            'new-gtfsrt' => 'New GTFS-RT',
                             'javascript-gtfsrt' => 'Javascript GTFS-RT',
-                            'nextbus-json' => 'NextBus JSON',
                         ]),
                         TextInput::make('realtime_url')->required()->columnSpan(2),
                         TextInput::make('cron_schedule')->columnSpan(3),

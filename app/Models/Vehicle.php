@@ -183,14 +183,16 @@ class Vehicle extends Model
      */
     public function isFirstAppearanceToday(): bool
     {
-        if (! $this->getOriginal('updated_at')) {
+        $originalLastSeenAt = $this->getOriginal('last_seen_at');
+
+        if (! $originalLastSeenAt || ! $this->last_seen_at) {
             return false;
         }
 
         // Use subHours(4) to not count 0 a.m. to 4 a.m. in the current day (night routes)
         if (
-            ! $this->getOriginal('updated_at')->subHours(4)->isCurrentDay() &&
-            $this->updated_at->subHours(4)->isCurrentDay()
+            ! $originalLastSeenAt->copy()->subHours(4)->isCurrentDay() &&
+            $this->last_seen_at->copy()->subHours(4)->isCurrentDay()
         ) {
             return true;
         }
@@ -221,11 +223,20 @@ class Vehicle extends Model
 
     protected static function booted(): void
     {
+        static::creating(function (self $vehicle) {
+            if ($vehicle->vehicle_type === null) {
+                $vehicle->loadMissing('agency:id,default_vehicle_type');
+                $vehicle->vehicle_type = $vehicle->agency?->default_vehicle_type;
+            }
+        });
+
         static::created(function (self $vehicle) {
-            $vehicle->loadMissing(['agency:id,default_vehicle_type', 'agency.links:id']);
-            $vehicle->vehicle_type = $vehicle->agency->default_vehicle_type;
-            $vehicle->save();
-            $vehicle->links()->attach($vehicle->agency->links->pluck('id')->all());
+            $vehicle->loadMissing('agency.links:id');
+            $linkIds = $vehicle->agency?->links->pluck('id')->all() ?? [];
+
+            if (! empty($linkIds)) {
+                $vehicle->links()->attach($linkIds);
+            }
         });
 
         static::updated(function (self $vehicle) {

@@ -84,7 +84,7 @@ class DispatchAgency implements ShouldQueue
         try {
             $response = Http::withHeaders($this->agency->headers ?? [])
                 ->connectTimeout(5)
-                ->timeout(12)
+                ->timeout(8)
                 ->retry(
                     3,
                     fn (int $attempt): int => $attempt * 1000,
@@ -134,7 +134,7 @@ class DispatchAgency implements ShouldQueue
             return;
         }
 
-        if (in_array($this->agency->realtime_type, ['gtfsrt', 'javascript-gtfsrt'], true) && $this->isHtmlResponse($response, $body)) {
+        if (in_array($this->agency->realtime_type, ['gtfsrt', 'javascript-gtfsrt', 'new-gtfsrt'], true) && $this->isHtmlResponse($response, $body)) {
             Log::warning('Realtime HTTP response returned HTML instead of protobuf', [
                 'agency' => $this->agency->slug,
                 'content_type' => $response->header('Content-Type'),
@@ -149,7 +149,7 @@ class DispatchAgency implements ShouldQueue
         $handler = match ($this->agency->realtime_type) {
             'gtfsrt' => GtfsRtHandler::class,
             'javascript-gtfsrt' => JavascriptGtfsRtHandler::class,
-            'nextbus-json' => NextbusJsonHandler::class,
+            'new-gtfsrt' => NewGtfsRtHandler::class,
         };
 
         // Dispatch on realtime-process

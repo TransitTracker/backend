@@ -27,7 +27,8 @@ class VehicleController extends Controller
             $this->middleware("throttle:{$vehiclesChunk},1,v2-vehicles")->only(['index', 'indexGeoJson']);
         }
 
-        $this->middleware(CacheResponse::for(minutes(5)));
+        $this->middleware(CacheResponse::for(minutes(2)))->except(['index', 'indexGeoJson']);
+        $this->middleware(CacheResponse::for(minutes(5)))->only(['index', 'indexGeoJson']);
     }
 
     /**

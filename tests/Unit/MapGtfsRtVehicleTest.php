@@ -159,4 +159,56 @@ class MapGtfsRtVehicleTest extends TestCase
         $this->assertNull($mapper->map($missingPosition));
         $this->assertNull($mapper->map(['vehicle' => []]));
     }
+
+    public function test_it_clamps_far_future_and_millisecond_timestamps_to_job_time(): void
+    {
+        $now = now()->getTimestamp();
+        $mapper = new MapGtfsRtVehicle($this->makeAgency(), $now);
+
+        $millisecondEntity = [
+            'vehicle' => [
+                'trip' => ['trip_id' => 'TRIP-1'],
+                'vehicle' => ['id' => 'VEH-1'],
+                'position' => ['latitude' => 45.5, 'longitude' => -73.5],
+                'timestamp' => ['low' => $now * 1000],
+            ],
+        ];
+
+        $mapped = $mapper->map($millisecondEntity);
+
+        $this->assertIsArray($mapped);
+        $this->assertSame($now, $mapped['timestamp']);
+        $this->assertSame($now, $mapped['last_seen_at']->getTimestamp());
+    }
+
+    public function test_it_preserves_zero_route_id_and_rejects_null_island_coordinates(): void
+    {
+        $now = now()->getTimestamp();
+        $mapper = new MapGtfsRtVehicle($this->makeAgency(), $now);
+
+        $zeroRouteEntity = [
+            'vehicle' => [
+                'trip' => ['trip_id' => 'TRIP-1', 'route_id' => '0'],
+                'vehicle' => ['id' => 'VEH-1'],
+                'position' => ['latitude' => 45.5, 'longitude' => -73.5],
+                'timestamp' => ['low' => $now],
+            ],
+        ];
+
+        $mapped = $mapper->map($zeroRouteEntity, 'FALLBACK-ROUTE');
+
+        $this->assertIsArray($mapped);
+        $this->assertSame('0', $mapped['gtfs_route_id']);
+
+        $nullIslandEntity = [
+            'vehicle' => [
+                'trip' => ['trip_id' => 'TRIP-1', 'route_id' => '10'],
+                'vehicle' => ['id' => 'VEH-2'],
+                'position' => ['latitude' => 0.0, 'longitude' => 0.0],
+                'timestamp' => ['low' => $now],
+            ],
+        ];
+
+        $this->assertNull($mapper->map($nullIslandEntity));
+    }
 }

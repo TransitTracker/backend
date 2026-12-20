@@ -41,6 +41,11 @@ class MapGtfsRtVehicle
         $rawTimestamp = $vehicle['timestamp']['low'] ?? null;
         $timestamp = (is_numeric($rawTimestamp) && (int) $rawTimestamp > 0) ? (int) $rawTimestamp : $this->jobTime;
 
+        // Clamp far-future timestamps (e.g. millisecond timestamps or skewed feed clocks) to job time
+        if ($timestamp > ($this->jobTime + 120)) {
+            $timestamp = $this->jobTime;
+        }
+
         // Skip stale vehicle reports older than 3 minutes before allocating Carbon
         if (($this->jobTime - $timestamp) > 180) {
             return null;
@@ -69,7 +74,7 @@ class MapGtfsRtVehicle
         return [
             'is_active' => true,
             'gtfs_trip_id' => $this->processField($vehicle['trip']['trip_id'] ?? null),
-            'gtfs_route_id' => $this->processField($vehicle['trip']['route_id'] ?? null) ?: $fallbackRouteId,
+            'gtfs_route_id' => $this->processField($vehicle['trip']['route_id'] ?? null) ?? $fallbackRouteId,
             'start_time' => $this->processField($vehicle['trip']['start_time'] ?? null),
             'schedule_relationship' => $this->processField($vehicle['trip']['schedule_relationship'] ?? null),
             'label' => $this->processField($vehicle['vehicle']['label'] ?? null, 'label'),
@@ -105,7 +110,13 @@ class MapGtfsRtVehicle
             $lat = $value['lat'] ?? null;
             $lon = $value['lon'] ?? null;
 
-            if (is_numeric($lat) && is_numeric($lon) && $lat >= -90 && $lat <= 90 && $lon >= -180 && $lon <= 180) {
+            if (
+                is_numeric($lat)
+                && is_numeric($lon)
+                && $lat >= -90 && $lat <= 90
+                && $lon >= -180 && $lon <= 180
+                && ! ((float) $lat === 0.0 && (float) $lon === 0.0)
+            ) {
                 return new Point(round((float) $lat, 5), round((float) $lon, 5));
             }
 

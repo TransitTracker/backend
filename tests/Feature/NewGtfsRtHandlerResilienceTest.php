@@ -10,11 +10,9 @@ use Carbon\Carbon;
 use Illuminate\Contracts\Queue\ShouldBeUniqueUntilProcessing;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\Process;
 use Illuminate\Support\Facades\Storage;
-use ReflectionMethod;
 use Tests\TestCase;
 
 class NewGtfsRtHandlerResilienceTest extends TestCase
@@ -128,37 +126,5 @@ class NewGtfsRtHandlerResilienceTest extends TestCase
         $this->assertFalse($vehicle->isFirstAppearanceToday());
 
         Carbon::setTestNow();
-    }
-
-    public function test_forget_vehicle_response_cache_deletes_matching_hashed_keys_in_batch(): void
-    {
-        Config::set('responsecache.enabled', true);
-        Config::set('responsecache.cache.store', 'array');
-        Config::set('responsecache.cache.tag', '');
-
-        $store = Cache::store('array');
-        $keys = [
-            'responsecache-'.md5('/v2/vehicles/42-GET/en'),
-            'responsecache-'.md5('/v2/vehicles/42-GET/fr'),
-            'responsecache-'.md5('/v2/vehicles/99-GET/en'),
-            'responsecache-'.md5('/v2/vehicles/99-GET/fr'),
-        ];
-
-        foreach ($keys as $key) {
-            $store->put($key, 'cached-payload', 60);
-        }
-
-        $untouchedKey = 'responsecache-'.md5('/v2/vehicles/100-GET/en');
-        $store->put($untouchedKey, 'keep-me', 60);
-
-        $handler = new NewGtfsRtHandler($this->makeAgency(), 1700000100);
-        $method = new ReflectionMethod(NewGtfsRtHandler::class, 'forgetVehicleResponseCache');
-        $method->invoke($handler, [42, 99]);
-
-        foreach ($keys as $key) {
-            $this->assertFalse($store->has($key));
-        }
-
-        $this->assertTrue($store->has($untouchedKey));
     }
 }

@@ -19,7 +19,6 @@ use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\Middleware\WithoutOverlapping;
 use Illuminate\Queue\SerializesModels;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Process;
@@ -85,7 +84,10 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
         }
 
         $entities = $feed['entities'];
-        $count = count($entities);
+        $vehicleEntityCount = count(array_filter(
+            $entities,
+            fn (mixed $entity): bool => is_array($entity) && is_array($entity['vehicle'] ?? null)
+        ));
 
         // Preload route IDs only for vehicles missing route_id in the feed
         $tripRoutes = $this->loadTripRoutes($entities);
@@ -102,14 +104,16 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
         Stat::create([
             'type' => 'vehicleTotal',
             'data' => [
-                'count' => $count,
+                'count' => $vehicleEntityCount,
                 'agency' => $this->agency->slug,
                 'time' => $this->time,
             ],
         ]);
 
-        // Notify if more than half of the entities lack a trip_id (possible expired static GTFS)
-        if ($count > 0 && ($result['vehiclesWithoutTrip'] / $count) > 0.5) {
+        // Notify if more than half of the processed vehicles lack a trip_id (possible expired static GTFS)
+        $processedVehicles = $result['processedVehicles'];
+
+        if ($processedVehicles > 0 && ($result['vehiclesWithoutTrip'] / $processedVehicles) > 0.5) {
             (new HandleExpiredGtfs($this->agency))->execute();
         }
     }
@@ -124,13 +128,13 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
         $storagePath = "realtime/{$this->agency->slug}";
         $printGtfsRt = config('transittracker.print_gtfs_rt_bin');
 
-        if (! Storage::exists($storagePath)) {
+        $feedContents = Storage::get($storagePath);
+
+        if ($feedContents === null) {
             Log::warning("Missing GTFS-RT feed file for {$this->agency->slug}");
 
             return null;
         }
-
-        $feedContents = Storage::get($storagePath);
 
         if (blank($feedContents) || blank($printGtfsRt)) {
             Log::warning("Empty GTFS-RT feed or missing decoder binary for {$this->agency->slug}");
@@ -139,7 +143,8 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
         }
 
         try {
-            $result = Process::timeout(30)
+            // Keep well below the 30 seconds WithoutOverlapping lock so two runs never overlap
+            $result = Process::timeout(15)
                 ->input($feedContents)
                 ->run([$printGtfsRt, '-s', '-a']);
         } catch (Exception $e) {
@@ -199,7 +204,9 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
             $tripId = $trip['trip_id'] ?? null;
 
             if (filled($tripId)) {
-                $tripIds[(string) $tripId] = true;
+                // Store the ID as the value: numeric-string array keys become integers in PHP,
+                // which MySQL would then compare numerically against the VARCHAR column (no index use)
+                $tripIds[(string) $tripId] = (string) $tripId;
             }
         }
 
@@ -209,7 +216,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
         return Trip::query()
             ->where('agency_id', $this->agency->id)
-            ->whereIn('gtfs_trip_id', array_keys($tripIds))
+            ->whereIn('gtfs_trip_id', array_values($tripIds))
             ->pluck('gtfs_route_id', 'gtfs_trip_id')
             ->all();
     }
@@ -228,7 +235,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
             $vehicleId = $entity['vehicle']['vehicle']['id'] ?? null;
 
             if (filled($vehicleId)) {
-                $vehicleIds[(string) $vehicleId] = true;
+                $vehicleIds[(string) $vehicleId] = (string) $vehicleId;
             }
         }
 
@@ -238,7 +245,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
         return Vehicle::query()
             ->where('agency_id', $this->agency->id)
-            ->whereIn('vehicle_id', array_keys($vehicleIds))
+            ->whereIn('vehicle_id', array_values($vehicleIds))
             ->get(['id', 'agency_id', 'vehicle_id', 'last_seen_at'])
             ->keyBy(fn (Vehicle $vehicle): string => (string) $vehicle->vehicle_id);
     }
@@ -252,6 +259,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
      *     seenVehicleIds: array<int, string>,
      *     carriagesToUpsert: array<int, array<string, mixed>>,
      *     vehicleCarriageMap: array<string, array<int, string>>,
+     *     processedVehicles: int,
      *     vehiclesWithoutTrip: int,
      *     maxVehicleTimestamp: ?int,
      * }
@@ -290,7 +298,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
 
             $vehicle = $entity['vehicle'];
             $vehicleId = (string) $vehicle['vehicle']['id'];
-            $seenVehicleIds[$vehicleId] = true;
+            $seenVehicleIds[$vehicleId] = $vehicleId;
 
             if (blank($attributes['gtfs_trip_id'])) {
                 $vehiclesWithoutTrip++;
@@ -310,7 +318,13 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
                         continue;
                     }
 
-                    $carriageIdStr = isset($item['id']) ? (string) $item['id'] : null;
+                    $carriageId = $item['id'] ?? null;
+
+                    if (! filled($carriageId)) {
+                        continue;
+                    }
+
+                    $carriageIdStr = (string) $carriageId;
 
                     $carriagesToUpsert[] = [
                         'agency_id' => $this->agency->id,
@@ -321,17 +335,13 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
                         'sequence' => $item['carriage_sequence'] ?? null,
                     ];
 
-                    if ($carriageIdStr !== null) {
-                        $vehicleCarriageMap[$vehicleId][] = $carriageIdStr;
-                    }
+                    $vehicleCarriageMap[$vehicleId][] = $carriageIdStr;
                 }
             }
 
             $existing = $existingVehicles->get($vehicleId);
 
             if ($existing !== null) {
-                $updatedVehicleIds[$existing->id] = true;
-
                 // Mirror Vehicle::isFirstAppearanceToday() using last_seen_at since bulk upsert skips model events
                 if (
                     $existing->last_seen_at !== null
@@ -343,6 +353,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
                 }
 
                 $row = $attributes;
+                $row['id'] = $existing->id;
                 $row['agency_id'] = $this->agency->id;
                 $row['vehicle_id'] = $vehicleId;
                 $row['position'] = $attributes['position']->toSqlExpression($connection);
@@ -358,10 +369,14 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
             }
         }
 
-        // Bulk-upsert existing vehicles in chunks
+        // Bulk-upsert existing vehicles by primary key to avoid consuming auto-increment IDs on updates
         foreach (array_chunk(array_values($vehiclesToUpsert), self::UPSERT_CHUNK_SIZE) as $chunk) {
             try {
-                Vehicle::upsert($chunk, ['agency_id', 'vehicle_id'], self::VEHICLE_UPSERT_COLUMNS);
+                Vehicle::upsert($chunk, ['id'], self::VEHICLE_UPSERT_COLUMNS);
+
+                foreach ($chunk as $row) {
+                    $updatedVehicleIds[$row['id']] = $row['id'];
+                }
             } catch (Exception $e) {
                 Log::warning('Vehicle batch upsert failed', [
                     'agency' => $this->agency->slug,
@@ -371,10 +386,17 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
             }
         }
 
+        // Preload agency links once so creating/created listeners do not lazy-load per new vehicle
+        if (! empty($newVehicles)) {
+            $this->agency->loadMissing('links:id');
+        }
+
         // Create brand-new vehicles through Eloquent so creating/created listeners run
         foreach ($newVehicles as $attributes) {
             try {
-                Vehicle::create($attributes);
+                $newVehicle = new Vehicle($attributes);
+                $newVehicle->setRelation('agency', $this->agency);
+                $newVehicle->save();
             } catch (Exception $e) {
                 Log::warning('Vehicle in the refresh failed', [
                     'agency' => $this->agency->slug,
@@ -384,48 +406,20 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
             }
         }
 
-        foreach ($firstAppearanceVehicles as $vehicle) {
-            VehicleUpdated::dispatch($vehicle);
-        }
-
-        $this->forgetVehicleResponseCache(array_keys($updatedVehicleIds));
-
-        return [
-            'seenVehicleIds' => array_keys($seenVehicleIds),
-            'carriagesToUpsert' => $carriagesToUpsert,
-            'vehicleCarriageMap' => $vehicleCarriageMap,
-            'vehiclesWithoutTrip' => $vehiclesWithoutTrip,
-            'maxVehicleTimestamp' => $maxVehicleTimestamp,
-        ];
-    }
-
-    /**
-     * Batch-delete per-vehicle ResponseCache entries without instantiating Request objects.
-     *
-     * @param  array<int, int>  $vehicleIds
-     */
-    private function forgetVehicleResponseCache(array $vehicleIds): void
-    {
-        if (empty($vehicleIds) || ! config('responsecache.enabled')) {
-            return;
-        }
-
-        $keys = [];
-
-        foreach ($vehicleIds as $id) {
-            foreach (['en', 'fr'] as $locale) {
-                $keys[] = 'responsecache-'.md5("/v2/vehicles/{$id}-GET/{$locale}");
+        foreach ($firstAppearanceVehicles as $vehicleIdKey => $vehicle) {
+            if (isset($updatedVehicleIds[$vehicleIdKey])) {
+                VehicleUpdated::dispatch($vehicle);
             }
         }
 
-        $store = Cache::store(config('responsecache.cache.store'));
-        $tag = config('responsecache.cache.tag');
-
-        if (! empty($tag)) {
-            $store = $store->tags($tag);
-        }
-
-        $store->deleteMultiple($keys);
+        return [
+            'seenVehicleIds' => array_values($seenVehicleIds),
+            'carriagesToUpsert' => $carriagesToUpsert,
+            'vehicleCarriageMap' => $vehicleCarriageMap,
+            'processedVehicles' => count($seenVehicleIds),
+            'vehiclesWithoutTrip' => $vehiclesWithoutTrip,
+            'maxVehicleTimestamp' => $maxVehicleTimestamp,
+        ];
     }
 
     /**
@@ -438,11 +432,19 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
     {
         if (! empty($carriagesToUpsert)) {
             foreach (array_chunk($carriagesToUpsert, 500) as $chunk) {
-                Carriage::upsert(
-                    $chunk,
-                    ['agency_id', 'carriage_id'],
-                    ['label', 'occupancy_status', 'sequence', 'vehicle_id']
-                );
+                try {
+                    Carriage::upsert(
+                        $chunk,
+                        ['agency_id', 'carriage_id'],
+                        ['label', 'occupancy_status', 'sequence', 'vehicle_id']
+                    );
+                } catch (Exception $e) {
+                    Log::warning('Carriage batch upsert failed', [
+                        'agency' => $this->agency->slug,
+                        'chunk_size' => count($chunk),
+                        'exception' => $e->getMessage(),
+                    ]);
+                }
             }
         }
 
@@ -453,7 +455,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
         // Load currently attached carriages in one query and detach any missing from the feed
         $attachedCarriages = Carriage::query()
             ->where('agency_id', $this->agency->id)
-            ->whereIn('vehicle_id', array_keys($vehicleCarriageMap))
+            ->whereIn('vehicle_id', array_map(strval(...), array_keys($vehicleCarriageMap)))
             ->get(['id', 'vehicle_id', 'carriage_id']);
 
         $detachedIds = [];
@@ -482,13 +484,13 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
      */
     private function deactivateUnseenVehicles(array $seenVehicleIds): void
     {
-        if (empty($seenVehicleIds)) {
-            return;
+        $query = Vehicle::where('agency_id', $this->agency->id)
+            ->where('is_active', true);
+
+        if (! empty($seenVehicleIds)) {
+            $query->whereNotIn('vehicle_id', $seenVehicleIds);
         }
 
-        Vehicle::where('agency_id', $this->agency->id)
-            ->where('is_active', true)
-            ->whereNotIn('vehicle_id', $seenVehicleIds)
-            ->update(['is_active' => false]);
+        $query->update(['is_active' => false]);
     }
 }

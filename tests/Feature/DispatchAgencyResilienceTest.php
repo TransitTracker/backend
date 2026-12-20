@@ -151,4 +151,62 @@ class DispatchAgencyResilienceTest extends TestCase
         Storage::assertExists('realtime/test-agency');
         Queue::assertPushedOn('realtime-process', NewGtfsRtHandler::class);
     }
+
+    public function test_it_overwrites_existing_feed_file_without_leaving_temp_files(): void
+    {
+        Storage::fake();
+        Queue::fake();
+        Storage::put('realtime/test-agency', 'old-feed-data');
+
+        Http::fake([
+            'example.com/*' => Http::response('new-protobuf-data', 200),
+        ]);
+
+        (new DispatchAgency($this->makeAgency('new-gtfsrt'), forceRefresh: true))->handle();
+
+        $this->assertSame('new-protobuf-data', Storage::get('realtime/test-agency'));
+        $this->assertSame(['realtime/test-agency'], Storage::files('realtime'));
+    }
+
+    public function test_it_builds_sto_hash_url_without_mutating_agency_and_exits_when_key_missing(): void
+    {
+        Storage::fake();
+        Queue::fake();
+
+        Http::fake([
+            'sto.example.com/*' => Http::response('sto-protobuf-data', 200),
+        ]);
+
+        $missingKeyAgency = new Agency([
+            'id' => 2,
+            'slug' => 'sto',
+            'cron_schedule' => '* * * * *',
+            'refresh_is_active' => true,
+            'realtime_url' => 'https://sto.example.com/feed',
+            'realtime_type' => 'new-gtfsrt',
+            'headers' => [],
+        ]);
+
+        (new DispatchAgency($missingKeyAgency, forceRefresh: true))->handle();
+
+        Http::assertNothingSent();
+        Queue::assertNothingPushed();
+
+        $validStoAgency = new Agency([
+            'id' => 2,
+            'slug' => 'sto',
+            'cron_schedule' => '* * * * *',
+            'refresh_is_active' => true,
+            'realtime_url' => 'https://sto.example.com/feed',
+            'realtime_type' => 'new-gtfsrt',
+            'headers' => ['sto_private' => 'secret-key'],
+        ]);
+
+        (new DispatchAgency($validStoAgency, forceRefresh: true))->handle();
+
+        Http::assertSent(fn ($request) => str_starts_with($request->url(), 'https://sto.example.com/feed?hash='));
+        $this->assertSame('https://sto.example.com/feed', $validStoAgency->realtime_url);
+        $this->assertSame(['sto_private' => 'secret-key'], $validStoAgency->headers);
+        Queue::assertPushedOn('realtime-process', NewGtfsRtHandler::class);
+    }
 }

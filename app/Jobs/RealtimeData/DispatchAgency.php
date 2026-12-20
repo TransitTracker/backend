@@ -59,9 +59,6 @@ class DispatchAgency implements ShouldQueue
      */
     public function handle(): void
     {
-        // Get the time
-        $time = time();
-
         // Check if agency is due and if refresh is active
         // Skip verification if force refresh
         if (! $this->forceRefresh) {
@@ -72,17 +69,31 @@ class DispatchAgency implements ShouldQueue
             }
         }
 
+        $url = $this->agency->realtime_url;
+        $headers = $this->agency->headers ?? [];
+
         // For Société de transport de l'Outaouais only
         // Special authentification that requires an hash for each request
         if ($this->agency->slug === 'sto') {
+            $stoPrivate = $headers['sto_private'] ?? null;
+
+            if (blank($stoPrivate)) {
+                Log::warning('Missing STO private key in agency headers', [
+                    'agency' => $this->agency->slug,
+                ]);
+
+                return;
+            }
+
             $dateUtc = now()->setTimezone('UTC');
-            $hash = strtoupper(hash('sha256', "{$this->agency->headers['sto_private']}{$dateUtc->format('Ymd')}T{$dateUtc->format('Hi')}Z"));
-            $this->agency->realtime_url = "{$this->agency->realtime_url}&hash={$hash}";
-            $this->agency->headers = [];
+            $hash = strtoupper(hash('sha256', "{$stoPrivate}{$dateUtc->format('Ymd')}T{$dateUtc->format('Hi')}Z"));
+            $separator = str_contains($url, '?') ? '&' : '?';
+            $url = "{$url}{$separator}hash={$hash}";
+            $headers = [];
         }
 
         try {
-            $response = Http::withHeaders($this->agency->headers ?? [])
+            $response = Http::withHeaders($headers)
                 ->connectTimeout(5)
                 ->timeout(8)
                 ->retry(
@@ -104,16 +115,12 @@ class DispatchAgency implements ShouldQueue
                     },
                     throw: false,
                 )
-                ->get($this->agency->realtime_url);
+                ->get($url);
         } catch (ConnectionException $e) {
             Log::warning('Realtime HTTP connection failed', [
                 'agency' => $this->agency->slug,
                 'error' => $e->getMessage(),
             ]);
-
-            return;
-        } catch (RequestException $e) {
-            $this->logFailedResponse($e->response);
 
             return;
         }
@@ -154,7 +161,7 @@ class DispatchAgency implements ShouldQueue
 
         // Dispatch on realtime-process
         // Two separated queues to allow process to run as quick as possible after download
-        $handler::dispatch($this->agency, $time)->onQueue('realtime-process');
+        $handler::dispatch($this->agency, time())->onQueue('realtime-process');
     }
 
     private function logFailedResponse(Response $response): void

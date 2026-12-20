@@ -9,6 +9,7 @@ use App\Jobs\Tags\SyncTagsWithFleetStats;
 use App\Jobs\UpdateAlertsStatus;
 use App\Models\FailedJob;
 use App\Models\Gtfs\Shape;
+use App\Models\Stat;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Foundation\Console\Kernel as ConsoleKernel;
 
@@ -32,7 +33,10 @@ class Kernel extends ConsoleKernel
         $schedule->job(new CheckTimestamps, 'default')->everyThreeMinutes();
         $schedule->job(new SyncGoTransitCarriageDetails, 'default')->everyFiveMinutes();
         $schedule->job(new SyncTagsWithFleetStats, 'default')->everyTwoHours();
-        $schedule->command('model:prune', ['--model' => [Shape::class, FailedJob::class]])->dailyAt('02:50');
+        $schedule->command('model:prune', ['--model' => [Shape::class, FailedJob::class, Stat::class]])
+            ->dailyAt('02:50')
+            ->withoutOverlapping()
+            ->runInBackground();
         $schedule->command('static:update')->dailyAt('03:00');
         $schedule->job(new CleanFolders, 'static')->dailyAt('03:55');
         $schedule->command('horizon:snapshot')->everyFiveMinutes();
@@ -40,6 +44,7 @@ class Kernel extends ConsoleKernel
         $schedule->command('queue:prune-batches')->daily();
         $schedule->command('queue:prune-failed')->daily();
         $schedule->job(new UpdateAlertsStatus, 'default')->dailyAt('00:15');
+        $schedule->command('stats-export --without-timestamps')->weeklyOn(1, '01:00');
     }
 
     /**

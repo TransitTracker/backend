@@ -8,6 +8,7 @@
 /.yarn
 .env
 .phpunit.result.cache
+.phpunit.cache
 Homestead.json
 Homestead.yaml
 npm-debug.log
@@ -33,6 +34,7 @@ yarn-error.log
 /invoker
 
 /storage/logs
+/storage/app/exports/*
 /data.ms
 run.json
 .mcp.json

@@ -48,7 +48,7 @@ class RouteServiceProvider extends ServiceProvider
                 ->group(base_path('routes/web.php'));
 
             Route::middleware('web')
-                ->domain(config('filament.domain'))
+                ->domain(config('transittracker.domain.filament'))
                 ->namespace($this->namespace)
                 ->group(base_path('routes/admin.php'));
         });

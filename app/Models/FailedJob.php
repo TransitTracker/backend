@@ -16,6 +16,10 @@ class FailedJob extends Model
 
     protected $guarded = [];
 
+    protected $casts = [
+        'snooze' => 'datetime',
+    ];
+
     public function agency(): BelongsTo
     {
         return $this->belongsTo(Agency::class);
@@ -28,7 +32,7 @@ class FailedJob extends Model
 
     public function signedSnoozeUrl(int $hours): string
     {
-        return URL::temporarySignedRoute('internal.failed-jobs.snooze', now()->addHours(5), [
+        return URL::temporarySignedRoute('internal.failed-jobs.snooze', now()->addHours(24), [
             'failedJob' => $this,
             'hours' => $hours,
         ]);

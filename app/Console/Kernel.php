@@ -30,7 +30,10 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         $schedule->command('realtime:update')->everyMinute()->unlessBetween('03:34', '03:56');
-        $schedule->job(new CheckTimestamps, 'default')->everyThreeMinutes();
+        $schedule->job(new CheckTimestamps, 'default')
+            ->everyThreeMinutes()
+            ->unlessBetween('03:34', '04:05')
+            ->withoutOverlapping();
         $schedule->job(new SyncGoTransitCarriageDetails, 'default')->everyFiveMinutes();
         $schedule->job(new SyncTagsWithFleetStats, 'default')->everyTwoHours();
         $schedule->command('model:prune', ['--model' => [Shape::class, FailedJob::class, Stat::class]])

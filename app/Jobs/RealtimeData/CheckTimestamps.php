@@ -5,42 +5,54 @@ namespace App\Jobs\RealtimeData;
 use App\Actions\HandleExpiredRealtimeData;
 use App\Models\Agency;
 use Carbon\Carbon;
+use Cron\CronExpression;
 use Illuminate\Bus\Queueable;
+use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
 
-class CheckTimestamps implements ShouldQueue
+class CheckTimestamps implements ShouldBeUnique, ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
-    /**
-     * Create a new job instance.
-     *
-     * @return void
-     */
-    public function __construct()
+    public int $uniqueFor = 180;
+
+    public function uniqueId(): string
     {
-        //
+        return 'check-timestamps';
     }
 
-    /**
-     * Execute the job.
-     *
-     * @return void
-     */
-    public function handle()
+    public function handle(): void
     {
+        $now = now();
         $agenciesToCheck = Agency::where('refresh_is_active', true)->where('is_active', true)->get();
 
         foreach ($agenciesToCheck as $agency) {
-            if (now()->subMinutes(5)->isBefore(Carbon::createFromTimestamp($agency->timestamp))) {
-                continue;
-            }
+            $cutoff = $this->stalenessCutoff($agency, $now);
+            $isStale = ! is_numeric($agency->timestamp)
+                || (int) $agency->timestamp <= 0
+                || Carbon::createFromTimestamp((int) $agency->timestamp)->isBefore($cutoff);
 
             $action = new HandleExpiredRealtimeData($agency);
-            $action->execute();
+
+            if ($isStale) {
+                $action->execute();
+            } else {
+                $action->resolve();
+            }
         }
+    }
+
+    private function stalenessCutoff(Agency $agency, Carbon $now): Carbon
+    {
+        if (filled($agency->cron_schedule) && CronExpression::isValidExpression($agency->cron_schedule)) {
+            $lastDue = Carbon::instance((new CronExpression($agency->cron_schedule))->getPreviousRunDate($now, 0, true));
+
+            return $lastDue->copy()->subMinutes(5);
+        }
+
+        return $now->copy()->subMinutes(5);
     }
 }

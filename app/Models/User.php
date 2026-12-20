@@ -26,7 +26,7 @@ class User extends Authenticatable implements FilamentUser
         'email_verified_at' => 'datetime',
     ];
 
-    public function routeNotificationForSlack(): string
+    public function routeNotificationForSlack(): ?string
     {
         return config('transittracker.slack_webhook_url');
     }

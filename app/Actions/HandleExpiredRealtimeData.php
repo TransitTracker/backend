@@ -2,58 +2,58 @@
 
 namespace App\Actions;
 
+use App\Actions\Notifications\SendAdminSlackNotification;
 use App\Jobs\RealtimeData\CheckTimestamps;
 use App\Models\Agency;
 use App\Models\FailedJob;
-use App\Models\User;
 use App\Notifications\RealtimeDataExpired;
-use Carbon\Carbon;
-use Illuminate\Support\Facades\Notification;
 
 class HandleExpiredRealtimeData
 {
+    private const COOLDOWN_HOURS = 1;
+
     public function __construct(private Agency $agency) {}
 
-    public function execute()
+    public function execute(): void
     {
-        $failedJob = FailedJob::firstWhere([
-            'name' => CheckTimestamps::class,
-            'agency_id' => $this->agency->id,
-            'exception' => 'expiredRealtimeData',
-        ]);
+        $failedJob = $this->findActiveIncident();
 
-        if ($failedJob && Carbon::parse($failedJob->snooze)->isAfter(now()->addMinutes(30))) {
+        if ($failedJob !== null && $failedJob->snooze?->isFuture()) {
             return;
         }
 
-        if ($failedJob && Carbon::parse($failedJob->snooze)->isAfter(now())) {
-            // Update but do not send
-            $failedJob->snooze = now()->addMinutes(30);
+        if ($failedJob !== null) {
+            $failedJob->snooze = now()->addHours(self::COOLDOWN_HOURS);
             $failedJob->save();
-
-            return;
+        } else {
+            $failedJob = FailedJob::create([
+                'name' => CheckTimestamps::class,
+                'agency_id' => $this->agency->id,
+                'exception' => 'expiredRealtimeData',
+                'snooze' => now()->addHours(self::COOLDOWN_HOURS),
+            ]);
         }
 
-        if ($failedJob) {
-            // Update and send
-            $failedJob->snooze = now()->addMinutes(30);
-            $failedJob->save();
-            $this->sendNotification();
-
-            return;
-        }
-
-        FailedJob::create([
-            'name' => CheckTimestamps::class,
-            'agency_id' => $this->agency->id,
-            'exception' => 'expiredRealtimeData',
-            'snooze' => now()->addMinutes(30),
-        ]);
-        $this->sendNotification();
+        (new SendAdminSlackNotification)->execute(new RealtimeDataExpired($this->agency, $failedJob));
     }
 
-    private function sendNotification()
+    public function resolve(): void
     {
-        Notification::send([User::first()], new RealtimeDataExpired($this->agency));
+        $failedJob = $this->findActiveIncident();
+
+        if ($failedJob === null) {
+            return;
+        }
+
+        $failedJob->delete();
+    }
+
+    private function findActiveIncident(): ?FailedJob
+    {
+        return FailedJob::firstWhere([
+            'name' => CheckTimestamps::class,
+            'agency_id' => $this->agency->id,
+            'exception' => 'expiredRealtimeData',
+        ]);
     }
 }

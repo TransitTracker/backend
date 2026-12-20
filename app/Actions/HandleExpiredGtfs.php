@@ -2,58 +2,58 @@
 
 namespace App\Actions;
 
-use App\Jobs\RealtimeData\GtfsRtHandler;
+use App\Actions\Notifications\SendAdminSlackNotification;
 use App\Models\Agency;
 use App\Models\FailedJob;
-use App\Models\User;
 use App\Notifications\StaticGtfsExpired;
-use Carbon\Carbon;
-use Illuminate\Support\Facades\Notification;
 
 class HandleExpiredGtfs
 {
+    private const COOLDOWN_HOURS = 24;
+
     public function __construct(private Agency $agency) {}
 
-    public function execute()
+    public function execute(int $missingTripsCount = 0, int $totalTripsCount = 0): void
     {
-        $failedJob = FailedJob::firstWhere([
-            'name' => GtfsRtHandler::class,
-            'agency_id' => $this->agency->id,
-            'exception' => 'expiredGtfs',
-        ]);
+        $failedJob = $this->findActiveIncident();
 
-        if ($failedJob && Carbon::parse($failedJob->snooze)->isAfter(now()->addDay())) {
+        if ($failedJob !== null && $failedJob->snooze?->isFuture()) {
             return;
         }
 
-        if ($failedJob && Carbon::parse($failedJob->snooze)->isAfter(now())) {
-            // Update but do not send
-            $failedJob->snooze = now()->addDay();
+        if ($failedJob !== null) {
+            $failedJob->snooze = now()->addHours(self::COOLDOWN_HOURS);
             $failedJob->save();
-
-            return;
+        } else {
+            $failedJob = FailedJob::create([
+                'name' => self::class,
+                'agency_id' => $this->agency->id,
+                'exception' => 'expiredGtfs',
+                'snooze' => now()->addHours(self::COOLDOWN_HOURS),
+            ]);
         }
 
-        if ($failedJob) {
-            // Update and send
-            $failedJob->snooze = now()->addDay();
-            $failedJob->save();
-            $this->sendNotification();
-
-            return;
-        }
-
-        FailedJob::create([
-            'name' => GtfsRtHandler::class,
-            'agency_id' => $this->agency->id,
-            'exception' => 'expiredGtfs',
-            'snooze' => now()->addDay(),
-        ]);
-        $this->sendNotification();
+        (new SendAdminSlackNotification)->execute(
+            new StaticGtfsExpired($this->agency, $failedJob, $missingTripsCount, $totalTripsCount)
+        );
     }
 
-    private function sendNotification()
+    public function resolve(): void
     {
-        Notification::send([User::first()], new StaticGtfsExpired($this->agency));
+        $failedJob = $this->findActiveIncident();
+
+        if ($failedJob === null) {
+            return;
+        }
+
+        $failedJob->delete();
+    }
+
+    private function findActiveIncident(): ?FailedJob
+    {
+        return FailedJob::firstWhere([
+            'agency_id' => $this->agency->id,
+            'exception' => 'expiredGtfs',
+        ]);
     }
 }

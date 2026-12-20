@@ -4,26 +4,19 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use App\Models\Agency;
-use Artisan;
+use Illuminate\Http\RedirectResponse;
+use Illuminate\Support\Facades\Artisan;
 
 class AgencyController extends Controller
 {
-    /**
-     * Instantiate a new controller instance.
-     *
-     * @return void
-     */
-    public function __construct()
-    {
-        $this->middleware('signed');
-    }
-
-    public function update(Agency $agency)
+    public function update(Agency $agency): RedirectResponse
     {
         Artisan::call('static:update', [
             'agency' => $agency->slug,
         ]);
 
-        return redirect('/')->with('status', "Static GTFS update for {$agency->short_name} launched!");
+        return redirect()
+            ->route('filament.admin.pages.dashboard')
+            ->with('status', "Static GTFS update for {$agency->short_name} launched!");
     }
 }

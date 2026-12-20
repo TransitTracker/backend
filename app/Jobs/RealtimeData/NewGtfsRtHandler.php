@@ -2,7 +2,7 @@
 
 namespace App\Jobs\RealtimeData;
 
-use App\Actions\HandleExpiredGtfs;
+use App\Actions\RealtimeData\CheckStaticGtfsFreshness;
 use App\Actions\RealtimeData\MapGtfsRtVehicle;
 use App\Events\VehicleUpdated;
 use App\Models\Agency;
@@ -110,12 +110,8 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
             ],
         ]);
 
-        // Notify if more than half of the processed vehicles lack a trip_id (possible expired static GTFS)
-        $processedVehicles = $result['processedVehicles'];
-
-        if ($processedVehicles > 0 && ($result['vehiclesWithoutTrip'] / $processedVehicles) > 0.5) {
-            (new HandleExpiredGtfs($this->agency))->execute();
-        }
+        // Notify if more than half of the vehicles reporting a trip_id do not match local static GTFS trips
+        (new CheckStaticGtfsFreshness)->execute($this->agency, $result['reportedTripIds']);
     }
 
     /**
@@ -260,7 +256,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
      *     carriagesToUpsert: array<int, array<string, mixed>>,
      *     vehicleCarriageMap: array<string, array<int, string>>,
      *     processedVehicles: int,
-     *     vehiclesWithoutTrip: int,
+     *     reportedTripIds: array<int, string>,
      *     maxVehicleTimestamp: ?int,
      * }
      */
@@ -277,7 +273,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
         $newVehicles = [];
         $updatedVehicleIds = [];
         $firstAppearanceVehicles = [];
-        $vehiclesWithoutTrip = 0;
+        $reportedTripIds = [];
         $maxVehicleTimestamp = null;
 
         foreach ($entities as $entity) {
@@ -300,8 +296,8 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
             $vehicleId = (string) $vehicle['vehicle']['id'];
             $seenVehicleIds[$vehicleId] = $vehicleId;
 
-            if (blank($attributes['gtfs_trip_id'])) {
-                $vehiclesWithoutTrip++;
+            if (filled($attributes['gtfs_trip_id'])) {
+                $reportedTripIds[] = (string) $attributes['gtfs_trip_id'];
             }
 
             // Track latest valid vehicle timestamp (clamped to job time) as a fallback for agency->timestamp
@@ -417,7 +413,7 @@ class NewGtfsRtHandler implements ShouldBeUniqueUntilProcessing, ShouldQueue
             'carriagesToUpsert' => $carriagesToUpsert,
             'vehicleCarriageMap' => $vehicleCarriageMap,
             'processedVehicles' => count($seenVehicleIds),
-            'vehiclesWithoutTrip' => $vehiclesWithoutTrip,
+            'reportedTripIds' => $reportedTripIds,
             'maxVehicleTimestamp' => $maxVehicleTimestamp,
         ];
     }

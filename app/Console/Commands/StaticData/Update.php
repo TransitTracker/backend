@@ -2,14 +2,14 @@
 
 namespace App\Console\Commands\StaticData;
 
+use App\Actions\HandleExpiredGtfs;
+use App\Actions\Notifications\SendAdminSlackNotification;
 use App\Jobs\StaticData\DownloadStatic;
 use App\Models\Agency;
-use App\Models\User;
 use App\Notifications\StaticDataUpdated;
 use Illuminate\Bus\Batch;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Bus;
-use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
 use Symfony\Component\Console\Helper\Table;
 
@@ -90,12 +90,13 @@ class Update extends Command
         ])
             ->onQueue('static')
             ->name("{$agency->short_name} static refresh {$time}")
-            ->finally(function (Batch $batch) use ($agency) {
-                if ($batch->cancelled()) {
+            ->finally(function (Batch $batch) use ($agency): void {
+                if ($batch->cancelled() || $batch->hasFailures()) {
                     return;
                 }
 
-                Notification::send([User::first()], new StaticDataUpdated($agency));
+                (new SendAdminSlackNotification)->execute(new StaticDataUpdated($agency));
+                (new HandleExpiredGtfs($agency))->resolve();
             })
             ->dispatch();
 

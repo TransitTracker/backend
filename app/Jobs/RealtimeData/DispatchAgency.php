@@ -141,16 +141,6 @@ class DispatchAgency implements ShouldQueue
             return;
         }
 
-        if (in_array($this->agency->realtime_type, ['gtfsrt', 'javascript-gtfsrt', 'new-gtfsrt'], true) && $this->isHtmlResponse($response, $body)) {
-            Log::warning('Realtime HTTP response returned HTML instead of protobuf', [
-                'agency' => $this->agency->slug,
-                'content_type' => $response->header('Content-Type'),
-                'body' => Str::limit($body, 250),
-            ]);
-
-            return;
-        }
-
         Storage::put("realtime/{$this->agency->slug}", $body);
 
         $handler = match ($this->agency->realtime_type) {
@@ -181,19 +171,5 @@ class DispatchAgency implements ShouldQueue
         }
 
         Log::warning('Error in DispatchAgency http request', $context);
-    }
-
-    // Check if the response is HTML
-    private function isHtmlResponse(Response $response, string $body): bool
-    {
-        $contentType = strtolower($response->header('Content-Type') ?? '');
-
-        if (str_contains($contentType, 'text/html')) {
-            return true;
-        }
-
-        $prefix = ltrim(strtolower(substr($body, 0, 64)));
-
-        return str_starts_with($prefix, '<!doctype') || str_starts_with($prefix, '<html');
     }
 }

@@ -111,32 +111,6 @@ class DispatchAgencyResilienceTest extends TestCase
         Queue::assertNothingPushed();
     }
 
-    public function test_it_rejects_empty_or_html_responses_for_gtfsrt(): void
-    {
-        Storage::fake();
-        Queue::fake();
-
-        Http::fake([
-            'example.com/empty' => Http::response('', 200),
-            'example.com/html' => Http::response('<!DOCTYPE html><html><body>Maintenance</body></html>', 200, ['Content-Type' => 'text/html']),
-        ]);
-
-        $agencyEmpty = $this->makeAgency();
-        $agencyEmpty->realtime_url = 'https://example.com/empty';
-        (new DispatchAgency($agencyEmpty, forceRefresh: true))->handle();
-
-        $agencyHtml = $this->makeAgency();
-        $agencyHtml->realtime_url = 'https://example.com/html';
-        (new DispatchAgency($agencyHtml, forceRefresh: true))->handle();
-
-        $agencyNewHtml = $this->makeAgency('new-gtfsrt');
-        $agencyNewHtml->realtime_url = 'https://example.com/html';
-        (new DispatchAgency($agencyNewHtml, forceRefresh: true))->handle();
-
-        Storage::assertMissing('realtime/test-agency');
-        Queue::assertNothingPushed();
-    }
-
     public function test_it_dispatches_new_gtfs_rt_handler_for_new_gtfsrt_type(): void
     {
         Storage::fake();

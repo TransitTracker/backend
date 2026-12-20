@@ -7,41 +7,44 @@ use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
 use Illuminate\Queue\InteractsWithQueue;
 use Illuminate\Queue\SerializesModels;
-use Storage;
+use Illuminate\Support\Facades\Storage;
 
 class CleanFolders implements ShouldQueue
 {
     use Dispatchable, InteractsWithQueue, Queueable, SerializesModels;
 
     /**
-     * Create a new job instance.
-     *
-     * @return void
-     */
-    public function __construct()
-    {
-        //
-    }
-
-    /**
      * Execute the job.
-     *
-     * @return void
      */
-    public function handle()
+    public function handle(): void
     {
-        Storage::delete([
+        $preservedGitignores = [
+            'realtime/.gitignore',
+            'static/.gitignore',
+        ];
+
+        $filesToDelete = collect([
             ...Storage::files('realtime'),
             ...Storage::allFiles('static'),
-        ]);
+        ])
+            ->reject(fn (string $path): bool => in_array($path, $preservedGitignores, true))
+            ->values()
+            ->all();
 
-        collect(Storage::directories('static'))->each(function ($directory) {
+        if ($filesToDelete !== []) {
+            Storage::delete($filesToDelete);
+        }
+
+        collect(Storage::directories('static'))->each(function (string $directory): void {
             Storage::deleteDirectory($directory);
         });
 
-        $gitignore = "*\n.gitignore";
+        $gitignore = "*\n!.gitignore\n";
 
-        Storage::put('realtime/.gitignore', $gitignore);
-        Storage::put('static/.gitignore', $gitignore);
+        foreach ($preservedGitignores as $path) {
+            if (! Storage::exists($path)) {
+                Storage::put($path, $gitignore);
+            }
+        }
     }
 }

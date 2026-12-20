@@ -1,9 +1,12 @@
 /node_modules
+/public/build
 /public/hot
 /public/storage
 /storage/*.key
 /vendor
 /.idea
+/.pm2
+/.scribe
 /.zed
 /.yarn
 .env
@@ -32,9 +35,13 @@ yarn-error.log
 .phpstorm.meta.php
 .editorconfig
 /invoker
+/resources/views/scribe
+/vite.config.mjs
 
 /storage/logs
 /storage/app/exports/*
+/storage/app/feeds
+/storage/app/scribe
 /data.ms
 run.json
 .mcp.json
